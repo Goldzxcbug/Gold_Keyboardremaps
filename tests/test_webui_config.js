@@ -8,8 +8,7 @@
 // worth testing is not either half on its own, but that reading a file and
 // writing it straight back preserves what matters.
 //
-// Runs app.js in a vm with a permissive DOM stub; only parseConfig and
-// configText are exercised. Run by tests/test_webui_config.sh.
+// Runs app.js in a vm with a permissive DOM stub. Run by tests/test_webui_config.sh.
 
 const fs = require('fs');
 const path = require('path');
@@ -133,6 +132,33 @@ const implicitDefault = [
 check(activeProfile(implicitDefault) === '默认', 'the default profile stays selected');
 check(ruleCount(roundTrip(implicitDefault), '默认') === 2,
   'the default profile keeps rules before and after its explicit header');
+
+const sidebarRule = 'coloros=KEY_LEFTCTRL+KEY_F12=>sidebar';
+const screenshotRule = 'screenshot=KEY_F11=>area';
+const colorOsRoundTrip = roundTrip([
+  'active_profile=方案一',
+  'profile=方案一',
+  sidebarRule,
+  screenshotRule,
+  'coloros=KEY_F10=>area',
+].join('\n'));
+check(colorOsRoundTrip.includes(sidebarRule) && colorOsRoundTrip.includes(screenshotRule),
+  'saving preserves both the sidebar shortcut and legacy screenshot rules');
+check(!colorOsRoundTrip.includes('KEY_F10=>area'),
+  'unknown ColorOS rules are discarded');
+check(vm.runInContext('ruleTarget(state.rules[0]).includes("侧边栏")', sandbox),
+  'the rule list shows the sidebar label');
+const createdSidebar = vm.runInContext(`
+  state.mappingUi.draft = { sourceMode: "combo", source: ["KEY_LEFTCTRL", "KEY_F9"] };
+  state.editor = { mode: "combo", index: null, type: "app", draftPart: "target" };
+  toggleAppEditorMode();
+  chooseColorOsAction("sidebar");
+  saveRule();
+  saveDraftRule();
+  configText();
+`, sandbox);
+check(createdSidebar.includes('coloros=KEY_LEFTCTRL+KEY_F9=>sidebar'),
+  'choosing the sidebar in the editor saves a working shortcut');
 
 // ---- sections survive a round trip ---------------------------------------
 

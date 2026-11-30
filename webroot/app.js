@@ -16,6 +16,12 @@ const DEFAULT_PROFILE = "默认";
 // prepended. The daemon still reads the prefix from each rule's source list.
 const DEFAULT_GLOBAL_PREFIX = "KEY_FN";
 const MAX_COMBO_KEYS = 8;
+const COLOROS_ACTION_LABELS = new Map([
+  ["normal", "截屏"],
+  ["long", "长截屏"],
+  ["area", "区域截屏"],
+  ["sidebar", "侧边栏"],
+]);
 // A combo that already starts from a modifier is a deliberate modifier chord,
 // not a layer chord. Do not silently add Fn (or any other layer) in front of it.
 const MODIFIER_PREFIX_KEYS = new Set([
@@ -466,10 +472,11 @@ function parseConfig(text) {
       ruleSink().push({ type: "shell", source: source.split("+").filter(Boolean), shellCommand: command, shellRunAsRoot: mode === "root" });
       continue;
     }
-    if (line.startsWith("screenshot=")) {
-      const [source, mode] = line.slice(11).split("=>");
-      if (!source || !["normal", "long", "area"].includes(mode)) continue;
-      ruleSink().push({ type: "screenshot", source: source.split("+").filter(Boolean), screenshotMode: mode });
+    if (line.startsWith("screenshot=") || line.startsWith("coloros=")) {
+      const [source, action] = line.slice(line.indexOf("=") + 1).split("=>");
+      const key = action === "sidebar" ? "coloros=" : "screenshot=";
+      if (!source || !COLOROS_ACTION_LABELS.has(action) || !line.startsWith(key)) continue;
+      ruleSink().push({ type: "coloros", source: source.split("+").filter(Boolean), colorOsAction: action });
     }
   }
 
@@ -852,10 +859,6 @@ function chips(keys) {
   return keys.map((key) => `<span class="key-chip" title="${html(key)}">${html(keyLabel(key))}</span>`).join("");
 }
 
-function screenshotLabel(mode) {
-  return ({ normal: "截屏", long: "长截屏", area: "区域截屏" })[mode] || "截屏";
-}
-
 function ruleTarget(rule) {
   if (rule.type === "app") {
     return `<span class="app-chip" title="${html(rule.component)}">打开 ${html(appRuleLabel(rule))}</span>${rule.freeform ? '<span class="app-window-chip">小窗</span>' : ""}${rule.closeOnRepeat ? '<span class="app-window-chip">重复关闭</span>' : ""}`;
@@ -865,8 +868,8 @@ function ruleTarget(rule) {
     const label = command.length > 72 ? `${command.slice(0, 69)}...` : command;
     return `<span class="shell-chip" title="${html(rule.shellCommand || "")}">执行 ${html(label)}</span><span class="app-window-chip">${rule.shellRunAsRoot ? "root" : "shell"}</span>`;
   }
-  if (rule.type === "screenshot") {
-    return `<span class="app-chip">${html(screenshotLabel(rule.screenshotMode))}</span>`;
+  if (rule.type === "coloros") {
+    return `<span class="app-chip">${html(COLOROS_ACTION_LABELS.get(rule.colorOsAction))}</span>`;
   }
   return chips(rule.target || []);
 }
@@ -992,7 +995,7 @@ function updateMappingPanel() {
   const draft = state.mappingUi.draft;
   if (!draft) return;
   const sourceOption = document.querySelector(`[data-add-role="source"][data-add-mode="${draft.sourceMode || ""}"]`);
-  const targetOption = document.querySelector(`[data-add-role="target"][data-add-type="${draft.targetType === "screenshot" ? "app" : draft.targetType || ""}"]`);
+  const targetOption = document.querySelector(`[data-add-role="target"][data-add-type="${draft.targetType === "coloros" ? "app" : draft.targetType || ""}"]`);
   [sourceOption, targetOption].forEach((option) => {
     if (!option) return;
     option.classList.add("selected");
@@ -1004,8 +1007,8 @@ function updateMappingPanel() {
     "target-keys": draft.targetType === "keys" && draft.target?.length ? `已选：${draft.target.map(keyLabel).join("、")}` : "选择输出按键",
     "target-app": draft.targetType === "app" && draft.component
       ? `已选：${readableAppName(draft.component)}`
-      : draft.targetType === "screenshot" && draft.screenshotMode
-        ? `已选：ColorOS ${screenshotLabel(draft.screenshotMode)}`
+      : draft.targetType === "coloros" && draft.colorOsAction
+        ? `已选：ColorOS ${COLOROS_ACTION_LABELS.get(draft.colorOsAction)}`
         : "选择要打开的应用",
     "target-shell": draft.targetType === "shell" && draft.shellCommand ? `已选：${draft.shellCommand.replace(/\s+/g, " ").trim().slice(0, 42)}` : "编辑要执行的命令",
   };
@@ -1015,7 +1018,7 @@ function updateMappingPanel() {
   const ready = Boolean(draft.source?.length && draft.targetType && (
     draft.targetType === "keys" ? draft.target?.length :
       draft.targetType === "app" ? draft.component :
-        draft.targetType === "screenshot" ? draft.screenshotMode : draft.shellCommand?.trim()
+        draft.targetType === "coloros" ? draft.colorOsAction : draft.shellCommand?.trim()
   ));
   $("#draftStatus").textContent = ready ? "输入和功能已完成，可以保存规则" : "请先选择输入按键和功能";
   $("#saveDraftRule").disabled = !ready;
@@ -1024,7 +1027,7 @@ function updateMappingPanel() {
 function openAddMapping() {
   state.mappingUi.expanded = false;
   state.mappingUi.addOpen = true;
-  state.mappingUi.draft = { sourceMode: null, source: [], targetType: null, target: [], component: "", freeform: false, closeOnRepeat: false, shellCommand: "", shellRunAsRoot: false, screenshotMode: "" };
+  state.mappingUi.draft = { sourceMode: null, source: [], targetType: null, target: [], component: "", freeform: false, closeOnRepeat: false, shellCommand: "", shellRunAsRoot: false, colorOsAction: "" };
   updateMappingPanel();
   $("#mappingAddPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
@@ -1040,17 +1043,14 @@ function chooseMappingPart(option) {
   const role = option.dataset.addRole;
   const mode = option.dataset.addMode || "single";
   const type = role === "target" ? option.dataset.addType : "keys";
-  const draft = state.mappingUi.draft || { sourceMode: null, source: [], targetType: null, target: [], component: "", freeform: false, closeOnRepeat: false, shellCommand: "", shellRunAsRoot: false, screenshotMode: "" };
+  const draft = state.mappingUi.draft || { sourceMode: null, source: [], targetType: null, target: [], component: "", freeform: false, closeOnRepeat: false, shellCommand: "", shellRunAsRoot: false, colorOsAction: "" };
   state.mappingUi.draft = draft;
   if (role === "source") {
     draft.sourceMode = mode;
     openEditor(mode, null, "keys", "source");
   } else {
-    draft.targetType = type;
-    if (type === "screenshot") {
-      draft.screenshotMode = option.dataset.screenshotMode || "normal";
-    }
-    openEditor(draft.sourceMode || "single", null, type, "target");
+    const editorType = type === "app" && draft.targetType === "coloros" ? "coloros" : type;
+    openEditor(draft.sourceMode || "single", null, editorType, "target");
   }
 }
 
@@ -1104,16 +1104,16 @@ function configureEditorAction(type, rule = {}) {
   if (!state.editor) return;
   const appRule = type === "app";
   const shellRule = type === "shell";
-  const screenshotRule = type === "screenshot";
+  const colorOsRule = type === "coloros";
   const draftPart = state.editor.draftPart;
   state.editor.type = type;
-  if (screenshotRule) {
+  if (colorOsRule) {
     state.editor.appMode = "coloros";
-    state.editor.pendingScreenshotMode = rule.screenshotMode || state.editor.pendingScreenshotMode || "";
+    state.editor.pendingColorOsAction = rule.colorOsAction || state.editor.pendingColorOsAction || "";
   } else if (appRule && !state.editor.appMode) {
     state.editor.appMode = "app";
   }
-  const appEditor = appRule || screenshotRule;
+  const appEditor = appRule || colorOsRule;
   const colorOsMode = appEditor && state.editor.appMode === "coloros";
   $("#sourceKeyField").hidden = draftPart === "target";
   $("#keyTargetField").hidden = appEditor || shellRule || draftPart === "source";
@@ -1127,8 +1127,8 @@ function configureEditorAction(type, rule = {}) {
   $("#appModeToggle").classList.remove("selected");
   $("#appModeToggle").setAttribute("aria-pressed", String(colorOsMode));
   $("#refreshApps").hidden = !appEditor || colorOsMode;
-  document.querySelectorAll("[data-coloros-screenshot]").forEach((button) => {
-    const selected = colorOsMode && button.dataset.colorosScreenshot === state.editor.pendingScreenshotMode;
+  document.querySelectorAll("[data-coloros-action]").forEach((button) => {
+    const selected = colorOsMode && button.dataset.colorosAction === state.editor.pendingColorOsAction;
     button.classList.toggle("selected", selected);
     button.setAttribute("aria-pressed", String(selected));
   });
@@ -1163,23 +1163,21 @@ function configureEditorAction(type, rule = {}) {
 }
 
 function toggleAppEditorMode() {
-  if (!state.editor || (state.editor.type !== "app" && state.editor.type !== "screenshot")) return;
+  if (!state.editor || (state.editor.type !== "app" && state.editor.type !== "coloros")) return;
   const enteringColorOs = state.editor.appMode !== "coloros";
   state.editor.appMode = enteringColorOs ? "coloros" : "app";
-  state.editor.type = enteringColorOs ? "screenshot" : "app";
+  state.editor.type = enteringColorOs ? "coloros" : "app";
   configureEditorAction(state.editor.type, {
     component: $("#appTarget").value,
     freeform: $("#appFreeform").checked,
     closeOnRepeat: $("#appCloseOnRepeat").checked,
-    screenshotMode: state.editor.pendingScreenshotMode,
+    colorOsAction: state.editor.pendingColorOsAction,
   });
 }
 
-function chooseColorOsScreenshot(mode) {
-  if (!["normal", "long", "area"].includes(mode)) return;
-  if (!state.editor) return;
-  state.editor.pendingScreenshotMode = mode;
-  configureEditorAction("screenshot", { screenshotMode: mode });
+function chooseColorOsAction(action) {
+  if (state.editor?.type !== "coloros" || !COLOROS_ACTION_LABELS.has(action)) return;
+  configureEditorAction("coloros", { colorOsAction: action });
 }
 
 function openEditor(mode, index = null, requestedType = "keys", draftPart = "") {
@@ -1195,8 +1193,8 @@ function openEditor(mode, index = null, requestedType = "keys", draftPart = "") 
       ? { source: draft?.source || [], target: [], component: draft?.component || "", freeform: draft?.freeform, closeOnRepeat: draft?.closeOnRepeat }
     : draftPart === "target" && type === "shell"
         ? { source: draft?.source || [], shellCommand: draft?.shellCommand || "", shellRunAsRoot: draft?.shellRunAsRoot }
-      : draftPart === "target" && type === "screenshot"
-        ? { source: draft?.source || [], screenshotMode: draft?.screenshotMode || "normal" }
+      : draftPart === "target" && type === "coloros"
+        ? { source: draft?.source || [], colorOsAction: draft?.colorOsAction }
       : { source: draft?.source || [], target: draft?.target || [] });
   $("#sourceKeys").innerHTML = keyOptions();
   $("#targetKeys").innerHTML = keyOptions();
@@ -1431,13 +1429,13 @@ function saveDraftPart() {
     draft.targetType = "shell";
     draft.shellCommand = shellCommand;
     draft.shellRunAsRoot = $("#shellRunAsRoot").checked;
-  } else if (state.editor.type === "screenshot") {
-    if (!["normal", "long", "area"].includes(state.editor.pendingScreenshotMode)) {
-      setNotice("请选择一个 ColorOS 截图功能。", true);
+  } else if (state.editor.type === "coloros") {
+    if (!COLOROS_ACTION_LABELS.has(state.editor.pendingColorOsAction)) {
+      setNotice("请选择一个 ColorOS 功能。", true);
       return;
     }
-    draft.targetType = "screenshot";
-    draft.screenshotMode = state.editor.pendingScreenshotMode;
+    draft.targetType = "coloros";
+    draft.colorOsAction = state.editor.pendingColorOsAction;
   } else {
     const target = orderedOutputKeys(selectedOptions("#targetKeys"));
     if (target.length === 0) {
@@ -1461,8 +1459,8 @@ function saveDraftRule() {
     ? draft.target?.length
     : draft?.targetType === "app"
       ? draft.component
-      : draft?.targetType === "screenshot"
-        ? draft.screenshotMode
+      : draft?.targetType === "coloros"
+        ? draft.colorOsAction
         : draft?.targetType === "shell" && draft.shellCommand?.trim();
   if (!draft?.source?.length || !hasTarget) {
     setNotice("请先完成输入按键和功能选择。", true);
@@ -1486,8 +1484,8 @@ function saveDraftRule() {
     ? { type: "app", source, component: draft.component, freeform: draft.freeform, closeOnRepeat: draft.closeOnRepeat }
     : draft.targetType === "shell"
       ? { type: "shell", source, shellCommand: draft.shellCommand.trim(), shellRunAsRoot: draft.shellRunAsRoot }
-      : draft.targetType === "screenshot"
-        ? { type: "screenshot", source, screenshotMode: draft.screenshotMode }
+      : draft.targetType === "coloros"
+        ? { type: "coloros", source, colorOsAction: draft.colorOsAction }
       : { type: "keys", source, target };
   state.rules.push(rule);
   state.mappingUi.draft = null;
@@ -1536,12 +1534,12 @@ function saveRule() {
       return;
     }
     rule = { type: "shell", source: canonicalizeSource(selectedSource, undefined, activeProfileObject(), editingRule), shellCommand, shellRunAsRoot: $("#shellRunAsRoot").checked };
-  } else if (state.editor.type === "screenshot") {
-    if (!["normal", "long", "area"].includes(state.editor.pendingScreenshotMode)) {
-      setNotice("请选择一个 ColorOS 截图功能。", true);
+  } else if (state.editor.type === "coloros") {
+    if (!COLOROS_ACTION_LABELS.has(state.editor.pendingColorOsAction)) {
+      setNotice("请选择一个 ColorOS 功能。", true);
       return;
     }
-    rule = { type: "screenshot", source: canonicalizeSource(selectedSource, undefined, activeProfileObject(), editingRule), screenshotMode: state.editor.pendingScreenshotMode };
+    rule = { type: "coloros", source: canonicalizeSource(selectedSource, undefined, activeProfileObject(), editingRule), colorOsAction: state.editor.pendingColorOsAction };
   } else {
     const target = orderedOutputKeys(selectedOptions("#targetKeys"));
     if (target.length === 0) {
@@ -1585,9 +1583,10 @@ function appendRuleLines(lines, rule) {
       if (!rule.shellCommand?.trim() || new TextEncoder().encode(rule.shellCommand).length > 640) return;
       const mode = rule.shellRunAsRoot ? "root" : "shell";
       lines.push(`shell=${rule.source.join("+")}=>${mode}|b64:${base64(rule.shellCommand)}`);
-    } else if (rule.type === "screenshot") {
-      if (["normal", "long", "area"].includes(rule.screenshotMode)) {
-        lines.push(`screenshot=${rule.source.join("+")}=>${rule.screenshotMode}`);
+    } else if (rule.type === "coloros") {
+      if (COLOROS_ACTION_LABELS.has(rule.colorOsAction)) {
+        const key = rule.colorOsAction === "sidebar" ? "coloros" : "screenshot";
+        lines.push(`${key}=${rule.source.join("+")}=>${rule.colorOsAction}`);
       }
     } else {
       lines.push(`mapping=${rule.source.join("+")}=>${rule.target.join("+")}`);
@@ -1883,8 +1882,8 @@ $("#captureSource").addEventListener("click", () => captureKeys("#sourceKeys"));
 $("#captureTarget").addEventListener("click", () => captureKeys("#targetKeys"));
 $("#appModeToggle").addEventListener("click", toggleAppEditorMode);
 $("#colorOsModePanel").addEventListener("click", (event) => {
-  const mode = event.target.closest("[data-coloros-screenshot]")?.dataset.colorosScreenshot;
-  if (mode) chooseColorOsScreenshot(mode);
+  const action = event.target.closest("[data-coloros-action]")?.dataset.colorosAction;
+  if (action) chooseColorOsAction(action);
 });
 $("#refreshApps").addEventListener("click", () => refreshApps());
 $("#appSearch").addEventListener("input", () => renderApps());

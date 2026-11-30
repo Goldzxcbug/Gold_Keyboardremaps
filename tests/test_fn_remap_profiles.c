@@ -340,6 +340,24 @@ int main(void) {
         close(pipe_fds[1]);
     }
 
+    write_text(config_path,
+               "profile=方案一\n"
+               "coloros=KEY_LEFTCTRL+KEY_F12=>sidebar\n"
+               "screenshot=KEY_F11=>area\n"
+               "coloros=KEY_F10=>area\n");
+    load_config_profile(&config, "方案一");
+    DeviceContext sidebar_device = {0};
+    sidebar_device.pressed[KEY_LEFTCTRL] = true;
+    sidebar_device.pressed[KEY_F12] = true;
+    check(config.rule_count == 2 &&
+              config.rules[0].action == RULE_ACTION_COLOROS &&
+              config.rules[0].coloros_action == SIDEBAR_TOGGLE &&
+              matching_rule(&config, &sidebar_device, KEY_F12) == 0,
+          "the sidebar shortcut is indexed and unknown ColorOS actions are rejected");
+    check(config.rule_count == 2 && config.rules[1].action == RULE_ACTION_COLOROS &&
+              config.rules[1].coloros_action == SCREENSHOT_AREA,
+          "an existing screenshot rule keeps its action");
+
     printf("\n%s\n", failures == 0 ? "all checks passed" : "there were failures");
     return failures == 0 ? 0 : 1;
 }

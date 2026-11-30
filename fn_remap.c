@@ -61,10 +61,8 @@
 #define INPUT_DIR_PATH "/dev/input"
 #endif
 #define VIRTUAL_NAME_PREFIX "Gold Keyboardremaps"
-#define COLOROS_WINDOW_LAUNCHER "/data/adb/modules/Gold_Keyboardremaps/bin/coloros-window-launcher.jar"
-#define COLOROS_WINDOW_LAUNCHER_CLASS "gold.keyboardremaps.ColorOS"
-#define COLOROS_SCREENSHOT_LAUNCHER "/data/adb/modules/Gold_Keyboardremaps/bin/coloros-window-launcher.jar"
-#define COLOROS_SCREENSHOT_LAUNCHER_CLASS "gold.keyboardremaps.ColorOS"
+#define COLOROS_LAUNCHER "/data/adb/modules/Gold_Keyboardremaps/bin/coloros-window-launcher.jar"
+#define COLOROS_LAUNCHER_CLASS "gold.keyboardremaps.ColorOS"
 // Identity of the virtual keyboard Gold creates. 0xffff:0xffff is deliberately a
 // pair no real device should present: Android hands a device its key layout by
 // vendor and product, so an id borrowed from hardware that exists in the wild
@@ -102,14 +100,15 @@ typedef enum {
     RULE_ACTION_KEYS,
     RULE_ACTION_LAUNCH_APP,
     RULE_ACTION_SHELL,
-    RULE_ACTION_SCREENSHOT,
+    RULE_ACTION_COLOROS,
 } RuleAction;
 
 typedef enum {
     SCREENSHOT_NORMAL,
     SCREENSHOT_LONG,
     SCREENSHOT_AREA,
-} ScreenshotMode;
+    SIDEBAR_TOGGLE,
+} ColorOSAction;
 
 typedef struct {
     int source[MAX_COMBO_KEYS];
@@ -122,7 +121,7 @@ typedef struct {
     bool close_on_repeat;
     char shell_command[MAX_SHELL_COMMAND + 1];
     bool shell_run_as_root;
-    ScreenshotMode screenshot_mode;
+    ColorOSAction coloros_action;
 } MappingRule;
 
 typedef struct {
@@ -493,23 +492,25 @@ static bool add_shell_rule(Config *config, const char *shell_text) {
     return true;
 }
 
-static bool add_screenshot_rule(Config *config, const char *screenshot_text) {
+static bool add_coloros_rule(Config *config, const char *rule_text, bool screenshot) {
     if (config->rule_count == MAX_RULES) return false;
     char text[384];
-    snprintf(text, sizeof(text), "%s", screenshot_text);
+    snprintf(text, sizeof(text), "%s", rule_text);
     char *separator = strstr(text, "=>");
     if (separator == NULL) return false;
     *separator = '\0';
     char *source_text = trim(text);
-    char *mode = trim(separator + 2);
-    MappingRule rule = {0};
-    rule.action = RULE_ACTION_SCREENSHOT;
-    if (strcmp(mode, "normal") == 0) {
-        rule.screenshot_mode = SCREENSHOT_NORMAL;
+    const char *mode = trim(separator + 2);
+    MappingRule rule = {.action = RULE_ACTION_COLOROS};
+    if (!screenshot) {
+        if (strcmp(mode, "sidebar") != 0) return false;
+        rule.coloros_action = SIDEBAR_TOGGLE;
+    } else if (strcmp(mode, "normal") == 0) {
+        rule.coloros_action = SCREENSHOT_NORMAL;
     } else if (strcmp(mode, "long") == 0) {
-        rule.screenshot_mode = SCREENSHOT_LONG;
+        rule.coloros_action = SCREENSHOT_LONG;
     } else if (strcmp(mode, "area") == 0) {
-        rule.screenshot_mode = SCREENSHOT_AREA;
+        rule.coloros_action = SCREENSHOT_AREA;
     } else {
         return false;
     }
@@ -707,8 +708,13 @@ static void load_config_profile(Config *config, const char *profile) {
             }
         } else if (strncmp(value, "screenshot=", 11) == 0) {
             char *rule = trim(value + 11);
-            if (!add_screenshot_rule(config, rule)) {
+            if (!add_coloros_rule(config, rule, true)) {
                 log_rejected_rule(line_number, "screenshot rule", rule);
+            }
+        } else if (strncmp(value, "coloros=", 8) == 0) {
+            char *rule = trim(value + 8);
+            if (!add_coloros_rule(config, rule, false)) {
+                log_rejected_rule(line_number, "ColorOS rule", rule);
             }
         }
     }
@@ -1364,7 +1370,7 @@ static void index_config_keys(Config *config) {
                 }
             } else if (rule->action == RULE_ACTION_LAUNCH_APP ||
                        rule->action == RULE_ACTION_SHELL ||
-                       rule->action == RULE_ACTION_SCREENSHOT) {
+                       rule->action == RULE_ACTION_COLOROS) {
                 if (key_index + 1 == rule->source_count) {
                     config->app_trigger_sources[key] = true;
                     config->trigger_rules[key][rule_index / 64] |=
@@ -1460,7 +1466,7 @@ static bool rule_is_complete(const MappingRule *rule, const DeviceContext *devic
  * complete a chord around it would emit the target on top of a key the user
  * already produced. Such a chord is no longer formable.
  *
- * App-launch, shell and screenshot rules are exempt: their modifiers are
+ * App-launch, shell and ColorOS rules are exempt: their modifiers are
  * deliberately forwarded, and they emit no target keys to contaminate.
  */
 static bool chord_prefixes_not_forwarded(const MappingRule *rule,
@@ -1523,7 +1529,7 @@ static void launch_rule_app(const MappingRule *rule) {
     if (rule->launch_freeform) {
         length = snprintf(command, sizeof(command),
                           "CLASSPATH='%s' exec /system/bin/app_process /system/bin %s '%s' %s",
-                          COLOROS_WINDOW_LAUNCHER, COLOROS_WINDOW_LAUNCHER_CLASS,
+                          COLOROS_LAUNCHER, COLOROS_LAUNCHER_CLASS,
                           rule->component, rule->close_on_repeat ? "toggle" : "open");
     } else if (rule->close_on_repeat) {
         char package[256];
@@ -1584,26 +1590,42 @@ static void launch_rule_app(const MappingRule *rule) {
     _exit(127);
 }
 
-static void launch_rule_screenshot(const MappingRule *rule) {
-    const char *mode = "normal";
-    if (rule->screenshot_mode == SCREENSHOT_LONG) {
-        mode = "long";
-    } else if (rule->screenshot_mode == SCREENSHOT_AREA) {
-        mode = "area";
-    }
+static void launch_rule_coloros(const MappingRule *rule) {
+    // ColorOS records 0 while the panel is expanded and 1 when it is collapsed.
+    // Read it on each press so gestures and taps outside the panel also count.
+    static const char sidebar_command[] =
+        "user=$(/system/bin/am get-current-user) || exit 1; "
+        "case \"$user\" in ''|*[!0-9]*) exit 1 ;; esac; "
+        "[ \"$(/system/bin/settings --user \"$user\" get secure edge_panel_toggle)\" = 1 ] || exit 1; "
+        "case \"$(/system/bin/settings --user \"$user\" get secure system_sidebar_state)\" in "
+        "0) exec /system/bin/am broadcast --user \"$user\" "
+        "-a com.oplus.smartsidebar.action.DismissExpandingPanel -p com.coloros.smartsidebar ;; "
+        "1) exec /system/bin/content call --user \"$user\" --uri content://com.coloros.sidebar "
+        "--method OVOICE_OPEN_FLOATBAR_ACTION ;; "
+        "*) exit 1 ;; esac";
 
-    char command[512];
-    int length = snprintf(command, sizeof(command),
-                          "CLASSPATH='%s' exec /system/bin/app_process /system/bin %s %s",
-                          COLOROS_SCREENSHOT_LAUNCHER, COLOROS_SCREENSHOT_LAUNCHER_CLASS, mode);
-    if (length < 0 || (size_t)length >= sizeof(command)) {
-        fprintf(stderr, "fn-remap: screenshot command is too long\n");
-        return;
+    char screenshot_command[512];
+    const char *command = sidebar_command;
+    if (rule->coloros_action != SIDEBAR_TOGGLE) {
+        const char *mode = "normal";
+        if (rule->coloros_action == SCREENSHOT_LONG) {
+            mode = "long";
+        } else if (rule->coloros_action == SCREENSHOT_AREA) {
+            mode = "area";
+        }
+        int length = snprintf(screenshot_command, sizeof(screenshot_command),
+                              "CLASSPATH='%s' exec /system/bin/app_process /system/bin %s %s",
+                              COLOROS_LAUNCHER, COLOROS_LAUNCHER_CLASS, mode);
+        if (length < 0 || (size_t)length >= sizeof(screenshot_command)) {
+            fprintf(stderr, "fn-remap: screenshot command is too long\n");
+            return;
+        }
+        command = screenshot_command;
     }
 
     pid_t child = fork();
     if (child < 0) {
-        fprintf(stderr, "fn-remap: cannot launch screenshot: %s\n", strerror(errno));
+        fprintf(stderr, "fn-remap: cannot launch ColorOS action: %s\n", strerror(errno));
         return;
     }
     if (child != 0) {
@@ -1744,8 +1766,8 @@ static int activate_rule(DeviceContext *device, const Config *config, size_t rul
         launch_rule_shell(rule);
         return 0;
     }
-    if (rule->action == RULE_ACTION_SCREENSHOT) {
-        launch_rule_screenshot(rule);
+    if (rule->action == RULE_ACTION_COLOROS) {
+        launch_rule_coloros(rule);
         return 0;
     }
     return emit_rule_targets(device, rule, event, 1);
